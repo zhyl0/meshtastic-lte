@@ -1,4 +1,7 @@
 #include "MQTT.h"
+#ifdef T_DECK_PRO_LTE
+#include "TDeckProLTE.h"
+#endif
 #include "MeshService.h"
 #include "NodeDB.h"
 #include "PowerFSM.h"
@@ -325,7 +328,9 @@ inline bool isConnectedToNetwork()
         return true;
 #endif
 
-#if HAS_WIFI
+#if defined(T_DECK_PRO_LTE)
+    return WiFi.isConnected() || (!moduleConfig.mqtt.tls_enabled && TDeckProLTE::ready());
+#elif HAS_WIFI
     return WiFi.isConnected();
 #elif HAS_ETHERNET
     return Ethernet.linkStatus() == LinkON;
@@ -538,6 +543,26 @@ void MQTT::reconnect()
         }
 #if HAS_NETWORKING
         const PubSubConfig ps_config(moduleConfig.mqtt);
+#ifdef T_DECK_PRO_LTE
+        // Prefer Wi-Fi for new sessions. Never downgrade a TLS session to plaintext.
+        if (!WiFi.isConnected() && !moduleConfig.mqtt.tls_enabled && TDeckProLTE::ready()) {
+            LOG_INFO("LTE: connecting MQTT via cellular modem");
+            if (connectPubSub(ps_config, pubSub, TDeckProLTE::client())) {
+                enabled = true;
+                runASAP = true;
+                reconnectCount = 0;
+                // The modem API does not expose the resolved peer address. Do not
+                // grant the private-broker forwarding exemption to an LTE broker.
+                isMqttServerAddressPrivate = false;
+                publishNodeInfo();
+                sendSubscriptions();
+            } else {
+                TDeckProLTE::invalidate();
+                LOG_WARN("LTE: MQTT connection failed; will retry");
+            }
+            return;
+        }
+#endif
         MQTTClient *clientConnection = mqttClient.get();
 #if MQTT_SUPPORTS_TLS
         if (moduleConfig.mqtt.tls_enabled) {
@@ -610,6 +635,14 @@ int32_t MQTT::runOnce()
     // A region change rewrites the root at runtime, from several call sites
     if (topicRoot != moduleConfig.mqtt.root)
         reinitTopics();
+#ifdef T_DECK_PRO_LTE
+    // Only touch the modem from the MQTT thread, not from network status checks
+    // or config validation. LTE is a direct MQTT transport, not an IP interface.
+    if (!moduleConfig.mqtt.proxy_to_client_enabled && !moduleConfig.mqtt.tls_enabled &&
+        !WiFi.isConnected() && !pubSub.connected()) {
+        TDeckProLTE::ensureReady();
+    }
+#endif
     bool wantConnection = wantsLink();
 
     perhapsReportToMap();
@@ -665,7 +698,12 @@ bool MQTT::isValidConfig(const meshtastic_ModuleConfig_MQTTConfig &config, MQTTC
         // which mutates the module's isConnected state. This only checks if the server
         // is reachable - it does not establish an MQTT session.
         // Settings are always saved regardless of the result.
+#ifdef T_DECK_PRO_LTE
+        // WiFiClient cannot probe a TCP endpoint through the cellular modem.
+        if (WiFi.isConnected()) {
+#else
         if (isConnectedToNetwork()) {
+#endif
             MQTTClient testClient;
             if (!testClient.connect(parsed.serverAddr.c_str(), parsed.serverPort)) {
                 const char *warning = "Could not reach the MQTT server. Settings will be saved, but please verify the server "
