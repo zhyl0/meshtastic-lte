@@ -11,9 +11,9 @@
 
 namespace
 {
-// GPS defaults to Serial1 in Meshtastic. The LilyGO example uses
-// Serial1 for the modem in isolation, but that would collide here.
-TinyGsm modem(Serial2);
+// Match the UART assignment in Meck and LilyGO's modem example.
+// The LTE-specific build flags move Meshtastic GPS to Serial2.
+TinyGsm modem(Serial1);
 TinyGsmClient modemClient(modem);
 bool uartStarted = false;
 bool powerKeySent = false;
@@ -28,7 +28,7 @@ void startUart()
 {
     if (uartStarted)
         return;
-    LOG_INFO("LTE: alpha3 modem power sequence; EN=%d PWRKEY=%d RESET=%d DTR=%d",
+    LOG_INFO("LTE: alpha4 modem power sequence; EN=%d PWRKEY=%d RESET=%d DTR=%d",
              MODEM_POWER_EN, MODEM_PWRKEY, MODEM_RST, MODEM_DTR);
     pinMode(MODEM_PWRKEY, OUTPUT);
     digitalWrite(MODEM_PWRKEY, HIGH);
@@ -39,11 +39,11 @@ void startUart()
     pinMode(MODEM_POWER_EN, OUTPUT);
     digitalWrite(MODEM_POWER_EN, HIGH);
     delay(500);
-    LOG_INFO("LTE: starting UART2 RX=%d TX=%d baud=115200", MODEM_TX, MODEM_RX);
+    LOG_INFO("LTE: starting UART1 RX=%d TX=%d baud=115200", MODEM_TX, MODEM_RX);
     // The board's MODEM_TX/RX names refer to the modem, not the ESP32.
     // LilyGO's test_AT uses ESP RX=11, ESP TX=10.
-    Serial2.setRxBufferSize(2048);
-    Serial2.begin(115200, SERIAL_8N1, MODEM_TX, MODEM_RX);
+    Serial1.setRxBufferSize(2048);
+    Serial1.begin(115200, SERIAL_8N1, MODEM_TX, MODEM_RX);
     uartStarted = true;
 }
 
@@ -109,14 +109,14 @@ bool ensureReady()
     unsigned int received = 0;
     bool gotOK = false;
     bool sawO = false;
-    while (Serial2.available()) {
-        Serial2.read();
+    while (Serial1.available()) {
+        Serial1.read();
     }
-    Serial2.print("AT\r\n");
+    Serial1.print("AT\r\n");
     const uint32_t probeStarted = millis();
     while (uint32_t(millis() - probeStarted) < 1500 && !gotOK) {
-        while (Serial2.available()) {
-            const int c = Serial2.read();
+        while (Serial1.available()) {
+            const int c = Serial1.read();
             ++received;
             if (sawO && c == 'K') {
                 gotOK = true;

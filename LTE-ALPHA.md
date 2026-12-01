@@ -24,7 +24,7 @@ For packaged binaries and manifests use the upstream ESP32 packaging script: `mk
 5. Observe USB serial at 115200 baud for the 'LTE: alpha2 direct MQTT' boot message, LTE initialization, cellular registration, PDP activation and MQTT connection. Verify uplink/downlink with another node and verify GPS still works.
 6. Test loss of cellular coverage and reboot recovery before relying on the device.
 
-Default APN: ice.net (no credentials). Override via the build macro T_DECK_PRO_LTE_APN if needed. SIM PIN entry and power management are not implemented. UART2 is reserved for the modem. Do not enable a serial peripheral on UART2. No audio variant.
+Default APN: ice.net (no credentials). Override via the build macro T_DECK_PRO_LTE_APN if needed. SIM PIN entry and power management are not implemented. UART1 is reserved for the modem and UART2 for GPS on Alpha 4. Leave the optional Serial module disabled. USB serial logging is independent of these UARTs. No audio variant.
 
 Known risks: synchronous TinyGSM AT calls may stall the firmware or trigger a watchdog while registering or opening TCP/PDP. A7682E compatibility with the pinned SIM7672 driver is not hardware-verified. No automatic power cycling after failed startup. No tested battery life. Compile and hardware results are required before distributing or relying on this alpha.
 
@@ -33,3 +33,7 @@ References: LilyGO T-Deck Pro examples/A7682E/test_AT (UART and PWRKEY), lewisxh
 ## Alpha 3 modem startup diagnostics
 
 Uses the alternative non-MAX T-Deck Pro reset/PWRKEY sequence documented in [Meck](https://github.com/pelgraine/Meck/blob/HEAD/examples/companion_radio/ui-new/ModemManager.cpp) after an unsuccessful AT probe. Keeps RESET and PWRKEY high at idle, waits for the power rail, and logs raw UART byte counts. No repeated power-key pulsing within a boot. This is a hardware-unverified experiment; the vendor example uses a different PWRKEY pulse and board revision is not confirmed. The battery requirement remains unchanged.
+
+## Alpha 4 UART assignment
+
+Modem uses Serial1 and GPS uses Serial2, matching the Meck UART allocation. The GPIO assignments, baud rates, PWRKEY/reset timings and direct MQTT behavior remain unchanged from Alpha 3. This experiment isolates a UART allocation issue; success is not yet verified. Leave the optional Serial module disabled to avoid competing for the GPS UART. If AT still returns zero bytes, retest Meck using the same current battery/USB configuration before changing power circuitry or further software parameters.
