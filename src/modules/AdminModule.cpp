@@ -1311,6 +1311,12 @@ bool AdminModule::handleSetModuleConfig(const meshtastic_ModuleConfig &c)
             char prevPass[sizeof(moduleConfig.mqtt.password)];
             memcpy(prevPass, moduleConfig.mqtt.password, sizeof(prevPass));
             moduleConfig.mqtt = c.payload_variant.mqtt;
+#ifdef T_DECK_PRO_LTE
+            if (moduleConfig.mqtt.proxy_to_client_enabled) {
+                LOG_INFO("LTE: phone MQTT proxy request ignored on standalone LTE target");
+                moduleConfig.mqtt.proxy_to_client_enabled = false;
+            }
+#endif
             writeSecret(moduleConfig.mqtt.password, sizeof(moduleConfig.mqtt.password), prevPass);
         }
 #endif

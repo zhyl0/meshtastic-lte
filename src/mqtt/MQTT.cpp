@@ -318,6 +318,16 @@ bool connectPubSub(const PubSubConfig &config, PubSubClient &pubSub, Client &cli
 }
 #endif
 
+// This experimental LTE target is a standalone MQTT gateway.
+inline bool usesMqttProxy()
+{
+#ifdef T_DECK_PRO_LTE
+    return false;
+#else
+    return moduleConfig.mqtt.proxy_to_client_enabled;
+#endif
+}
+
 inline bool isConnectedToNetwork()
 {
 #ifdef USE_WS5500
@@ -347,7 +357,7 @@ bool wantsLink()
 {
     const bool hasChannelorMapReport =
         moduleConfig.mqtt.enabled && (moduleConfig.mqtt.map_reporting_enabled || channels.anyMqttEnabled());
-    return hasChannelorMapReport && (moduleConfig.mqtt.proxy_to_client_enabled || isConnectedToNetwork());
+    return hasChannelorMapReport && (usesMqttProxy() || isConnectedToNetwork());
 }
 } // namespace
 
@@ -358,6 +368,10 @@ void MQTT::mqttCallback(char *topic, byte *payload, unsigned int length)
 
 void MQTT::onClientProxyReceive(meshtastic_MqttClientProxyMessage msg)
 {
+#ifdef T_DECK_PRO_LTE
+    // Ignore phone-proxied ingress on the standalone gateway target.
+    return;
+#endif
     // payload_variant is a union: on the text variant, data.size aliases the first bytes of the
     // string, so reading it unconditionally let a client name any length up to PB_SIZE_MAX.
     switch (msg.which_payload_variant) {
@@ -399,6 +413,15 @@ bool MQTT::applyRegionRootTopic(const char *regionName)
 
 void mqttInit()
 {
+#ifdef T_DECK_PRO_LTE
+    if (moduleConfig.mqtt.proxy_to_client_enabled) {
+        LOG_INFO("LTE: ignoring saved phone MQTT proxy setting");
+        moduleConfig.mqtt.proxy_to_client_enabled = false;
+    }
+    LOG_INFO("LTE: alpha2 direct MQTT; enabled=%d channels=%d map=%d tls=%d",
+             int(moduleConfig.mqtt.enabled), int(channels.anyMqttEnabled()),
+             int(moduleConfig.mqtt.map_reporting_enabled), int(moduleConfig.mqtt.tls_enabled));
+#endif
     if (!moduleConfig.mqtt.enabled)
         return;
 
@@ -452,11 +475,11 @@ MQTT::MQTT() : concurrency::OSThread("mqtt"), mqttQueue(MAX_MQTT_QUEUE)
         isMqttServerAddressPrivate = ip.fromString(host.c_str()) && isPrivateIpAddress(ip);
 
 #if HAS_NETWORKING
-        if (!moduleConfig.mqtt.proxy_to_client_enabled)
+        if (!usesMqttProxy())
             pubSub.setCallback(mqttCallback);
 #endif
 
-        if (moduleConfig.mqtt.proxy_to_client_enabled) {
+        if (usesMqttProxy()) {
             LOG_INFO("MQTT uses client proxy");
             enabled = true;
             runASAP = true;
@@ -465,6 +488,10 @@ MQTT::MQTT() : concurrency::OSThread("mqtt"), mqttQueue(MAX_MQTT_QUEUE)
             publishNodeInfo();
 #endif
         }
+#ifdef T_DECK_PRO_LTE
+        enabled = true;
+        runASAP = true;
+#endif
         // preflightSleepObserver.observe(&preflightSleep);
     } else {
         disable();
@@ -482,7 +509,7 @@ bool MQTT::isConnectedDirectly()
 
 bool MQTT::publish(const char *topic, const char *payload, bool retained)
 {
-    if (moduleConfig.mqtt.proxy_to_client_enabled) {
+    if (usesMqttProxy()) {
         meshtastic_MqttClientProxyMessage *msg = mqttClientProxyMessagePool.allocZeroed();
         if (!msg)
             return false;
@@ -505,7 +532,7 @@ bool MQTT::publish(const char *topic, const char *payload, bool retained)
 
 bool MQTT::publish(const char *topic, const uint8_t *payload, size_t length, bool retained)
 {
-    if (moduleConfig.mqtt.proxy_to_client_enabled) {
+    if (usesMqttProxy()) {
         meshtastic_MqttClientProxyMessage *msg = mqttClientProxyMessagePool.allocZeroed();
         if (!msg)
             return false;
@@ -532,7 +559,7 @@ void MQTT::reconnect()
 {
     isConnected = false;
     if (wantsLink()) {
-        if (moduleConfig.mqtt.proxy_to_client_enabled) {
+        if (usesMqttProxy()) {
             LOG_INFO("MQTT connect via client proxy instead");
             enabled = true;
             runASAP = true;
@@ -630,17 +657,39 @@ void MQTT::sendSubscriptions()
 
 int32_t MQTT::runOnce()
 {
-    if (!moduleConfig.mqtt.enabled || !(moduleConfig.mqtt.map_reporting_enabled || channels.anyMqttEnabled()))
+    if (!moduleConfig.mqtt.enabled || !(moduleConfig.mqtt.map_reporting_enabled || channels.anyMqttEnabled())) {
+#ifdef T_DECK_PRO_LTE
+        static bool loggedIdle = false;
+        if (!loggedIdle) {
+            LOG_INFO("LTE: MQTT idle (disabled or no channel uplink/downlink or map report)");
+            loggedIdle = true;
+        }
+        if (pubSub.connected())
+            pubSub.disconnect();
+        isConnected = false;
+        return 5000;
+#else
         return disable();
+#endif
+    }
     // A region change rewrites the root at runtime, from several call sites
     if (topicRoot != moduleConfig.mqtt.root)
         reinitTopics();
 #ifdef T_DECK_PRO_LTE
     // Only touch the modem from the MQTT thread, not from network status checks
     // or config validation. LTE is a direct MQTT transport, not an IP interface.
-    if (!moduleConfig.mqtt.proxy_to_client_enabled && !moduleConfig.mqtt.tls_enabled &&
-        !WiFi.isConnected() && !pubSub.connected()) {
+    if (!moduleConfig.mqtt.tls_enabled && !WiFi.isConnected() && !pubSub.connected()) {
         TDeckProLTE::ensureReady();
+    } else if (!pubSub.connected()) {
+        static uint32_t lastWaitLog = 0;
+        static bool waitLogged = false;
+        const uint32_t now = millis();
+        if (!waitLogged || uint32_t(now - lastWaitLog) >= 30000) {
+            waitLogged = true;
+            lastWaitLog = now;
+            LOG_INFO("LTE: MQTT transport selection wifi=%d tls=%d (LTE requires non-TLS)",
+                     int(WiFi.isConnected()), int(moduleConfig.mqtt.tls_enabled));
+        }
     }
 #endif
     bool wantConnection = wantsLink();
@@ -648,7 +697,7 @@ int32_t MQTT::runOnce()
     perhapsReportToMap();
 
     // If connected poll rapidly, otherwise only occasionally check for a wifi connection change and ability to contact server
-    if (moduleConfig.mqtt.proxy_to_client_enabled) {
+    if (usesMqttProxy()) {
         publishQueuedMessages();
         return 200;
     }
@@ -770,7 +819,7 @@ void MQTT::publishQueuedMessages()
     if (mqttQueue.isEmpty())
         return;
 
-    if (!moduleConfig.mqtt.proxy_to_client_enabled && !isConnected)
+    if (!usesMqttProxy() && !isConnected)
         return;
 
     LOG_DEBUG("Publish enqueued MQTT message");
@@ -852,7 +901,7 @@ void MQTT::onSend(const meshtastic_MeshPacket &mp_encrypted, const meshtastic_Me
         reinitTopics(); // root changed before runOnce() noticed
     std::string topic = cryptTopic + channelId + "/" + nodeId;
 
-    if (moduleConfig.mqtt.proxy_to_client_enabled || this->isConnectedDirectly()) {
+    if (usesMqttProxy() || this->isConnectedDirectly()) {
         LOG_DEBUG("MQTT Publish %s, %u bytes", topic.c_str(), numBytes);
         publish(topic.c_str(), bytes, numBytes, false);
     } else {
@@ -882,7 +931,7 @@ void MQTT::perhapsReportToMap()
     }
 #endif
     if (!moduleConfig.mqtt.map_reporting_enabled || !moduleConfig.mqtt.map_report_settings.should_report_location ||
-        !(moduleConfig.mqtt.proxy_to_client_enabled || isConnectedDirectly()))
+        !(usesMqttProxy() || isConnectedDirectly()))
         return;
 
     // Coerce the map position precision to be within the valid range

@@ -26,6 +26,7 @@ void startUart()
 {
     if (uartStarted)
         return;
+    LOG_INFO("LTE: starting modem UART2 (115200 baud)");
     pinMode(MODEM_POWER_EN, OUTPUT);
     digitalWrite(MODEM_POWER_EN, HIGH);
     pinMode(MODEM_PWRKEY, OUTPUT);
@@ -78,6 +79,7 @@ bool ensureReady()
     attempted = true;
     lastAttempt = now;
     startUart();
+    LOG_INFO("LTE: checking A7682E AT response");
 
     if (!modem.testAT(1000)) {
         dataReady = false;
