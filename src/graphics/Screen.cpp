@@ -48,6 +48,9 @@ extern NicheGraphics::BaseUIEInkDisplay *setupNicheGraphicsBaseUI();
 #include "draw/ClockRenderer.h"
 #include "draw/DebugRenderer.h"
 #include "draw/MenuHandler.h"
+#ifdef T_DECK_PRO_LTE
+#include "mqtt/TDeckProLTE.h"
+#endif
 #include "draw/MessageRenderer.h"
 #include "draw/NodeListRenderer.h"
 #include "draw/NotificationRenderer.h"
@@ -562,7 +565,11 @@ SPIClass SPI1(HSPI);
 Screen::Screen(ScanI2C::DeviceAddress address, meshtastic_Config_DisplayConfig_OledType screenType, OLEDDISPLAY_GEOMETRY geometry)
     : concurrency::OSThread("Screen"), address_found(address), model(screenType), geometry(geometry), cmdQueue(32)
 {
-    graphics::normalFrames = new FrameCallback[MAX_NUM_NODES + NUM_EXTRA_FRAMES];
+    graphics::normalFrames = new FrameCallback[MAX_NUM_NODES + NUM_EXTRA_FRAMES
+#ifdef T_DECK_PRO_LTE
+                                                 + 1
+#endif
+    ];
 
 #if defined(USE_SH1106) || defined(USE_SH1107) || defined(USE_SH1107_128_64)
     dispdev = new SH1106Wire(address.address, -1, -1, geometry,
@@ -1429,6 +1436,42 @@ void Screen::setScreensaverFrames(FrameCallback einkScreensaver)
 #define CLEAR_FRAME_TITLES()
 #endif
 
+#ifdef T_DECK_PRO_LTE
+static void drawLTEFrame(OLEDDisplay *display, OLEDDisplayUiState *, int16_t x, int16_t y)
+{
+    const auto st = TDeckProLTE::status();
+    display->clear();
+    display->setTextAlignment(TEXT_ALIGN_LEFT);
+    display->setFont(FONT_SMALL);
+    graphics::drawCommonHeader(display, x, y, "LTE / A7682E");
+    const int bodyY = y + BASEUI_BELOW_HEADER_MARGIN;
+    const int *positions = graphics::getTextPositions(display);
+    char line[64];
+    auto draw = [&](int i, const char *text) {
+        display->drawString(x + BASEUI_BODY_LR_MARGIN, bodyY + positions[i], text);
+    };
+    snprintf(line, sizeof(line), "Modem: %s", st.enabled ? TDeckProLTE::stateText(st.state) : "Paused");
+    draw(1, line);
+    snprintf(line, sizeof(line), "Network: %s", st.operatorName[0] ? st.operatorName : "--");
+    draw(2, line);
+    if (st.csq >= 0 && st.csq <= 31)
+        snprintf(line, sizeof(line), "CSQ %d (~%d dBm)", st.csq, -113 + 2 * st.csq);
+    else
+        snprintf(line, sizeof(line), "Signal: -- / RX %u B", st.uartBytes);
+    draw(3, line);
+    snprintf(line, sizeof(line), "APN: %s", TDeckProLTE::apn());
+    draw(4, line);
+    snprintf(line, sizeof(line), "MQTT LTE: %s", st.mqtt ? "Connected" : "Offline");
+    draw(5, line);
+    if (st.batteryMv >= 0)
+        snprintf(line, sizeof(line), "BAT %d mV / SYS %d", st.batteryMv, st.vsysMv);
+    else
+        snprintf(line, sizeof(line), "Power: --");
+    draw(6, line);
+    graphics::drawCommonFooter(display, x, y);
+}
+#endif
+
 void Screen::setFrames(FrameFocus focus)
 {
     // Block setFrames calls when virtual keyboard is active to prevent overlay interference
@@ -1608,6 +1651,12 @@ void Screen::setFrames(FrameFocus focus)
     // Inside of that callback, goes over to MeshModule.cpp and we run
     // modulesWithUIFrames.resize(startIndex, nullptr), to insert nullptr
     // entries until we're ready to start building the matching entries.
+#ifdef T_DECK_PRO_LTE
+    fsi.positions.lte = numframes;
+    normalFrames[numframes++] = drawLTEFrame;
+    indicatorIcons.push_back(icon_signal);
+    PUSH_FRAME_TITLE("LTE");
+#endif
     // We are doing our best to keep the normalFrames vector
     // and the moduleFrames vector in lock step.
     moduleFrames = MeshModule::GetMeshModulesWithUIFrames(numframes);
@@ -2465,6 +2514,23 @@ int Screen::handleInputEvent(const InputEvent *event)
                            this->ui->getUiState()->currentFrame == framesetInfo.positions.nodelist_hopsignal ||
                            this->ui->getUiState()->currentFrame == framesetInfo.positions.nodelist_bearings) {
                     menuHandler::nodeListMenu();
+#ifdef T_DECK_PRO_LTE
+                } else if (this->ui->getUiState()->currentFrame == framesetInfo.positions.lte) {
+                    static const char *lteOptions[] = {"Back", "Retry connection", "Pause LTE", "Resume LTE"};
+                    BannerOverlayOptions options;
+                    options.message = "LTE Actions";
+                    options.optionsArrayPtr = lteOptions;
+                    options.optionsCount = 4;
+                    options.bannerCallback = [](int selected) {
+                        if (selected == 1)
+                            TDeckProLTE::requestRetry();
+                        else if (selected == 2)
+                            TDeckProLTE::setEnabled(false);
+                        else if (selected == 3)
+                            TDeckProLTE::setEnabled(true);
+                    };
+                    showOverlayBanner(options);
+#endif
                 } else if (this->ui->getUiState()->currentFrame == framesetInfo.positions.wifi) {
                     menuHandler::wifiBaseMenu();
                 } else if (framesetInfo.positions.waypoint != 255 &&

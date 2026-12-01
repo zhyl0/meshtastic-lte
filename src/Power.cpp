@@ -281,6 +281,9 @@ XPowersPPM *PPM = NULL;
 
 #ifdef HAS_BQ27220
 #include "bq27220.h"
+#ifdef T_DECK_PRO_LTE
+#include "mqtt/TDeckProLTE.h"
+#endif
 #endif
 
 #ifdef HAS_PMU
@@ -2110,6 +2113,28 @@ class LipoCharger : public HasBatteryLevel
     /// Bring up the BQ27220 fuel gauge, unless it is already up or out of attempts
     void gaugeRunOnce()
     {
+#ifdef T_DECK_PRO_LTE
+        // Alpha 5: isolate fuel gauge provisioning, retaining normal charger settings.
+        static bool announced = false;
+        if (!announced) {
+            LOG_INFO("LTE: BQ27220 provisioning bypassed; BQ25896 retained");
+            announced = true;
+        }
+        static uint32_t lastLog = 0;
+        static bool sampled = false;
+        if (PPM && (!sampled || uint32_t(millis() - lastLog) >= 5000)) {
+            sampled = true;
+            lastLog = millis();
+            const int vb = PPM->isVbusIn() ? PPM->getVbusVoltage() : 0;
+            const int vs = PPM->getSystemVoltage();
+            const int bat = PPM->getBattVoltage();
+            const int ma = PPM->getChargeCurrent();
+            TDeckProLTE::updatePower(vb, vs, bat, ma);
+            LOG_INFO("LTE: BQ25896 VBUS=%d mV VSYS=%d mV VBAT=%d mV ICHG=%d mA charging=%d",
+                     vb, vs, bat, ma, int(PPM->isCharging()));
+        }
+        return;
+#endif
         if (bq != nullptr || gaugeAttemptsLeft == 0)
             return;
         if (gaugeAttemptsLeft < BQ27220_INIT_ATTEMPTS &&

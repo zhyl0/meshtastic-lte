@@ -812,6 +812,9 @@ class Screen : public concurrency::OSThread
             uint8_t log = 255;
             uint8_t settings = 255;
             uint8_t wifi = 255;
+#ifdef T_DECK_PRO_LTE
+            uint8_t lte = 255;
+#endif
             uint8_t deviceFocused = 255;
             uint8_t system = 255;
             uint8_t gps = 255;

@@ -62,6 +62,9 @@ static uint8_t bytes[meshtastic_MqttClientProxyMessage_size + 30]; // 12 for cha
 
 static bool isMqttServerAddressPrivate = false;
 static bool isConnected = false;
+#ifdef T_DECK_PRO_LTE
+static bool lteSession = false; // MQTT thread owns the transport selection.
+#endif
 
 static uint32_t lastPositionUnavailableWarning = 0;
 static const uint32_t POSITION_UNAVAILABLE_WARNING_INTERVAL_MS = 15000; // 15 seconds
@@ -558,6 +561,10 @@ bool MQTT::publish(const char *topic, const uint8_t *payload, size_t length, boo
 void MQTT::reconnect()
 {
     isConnected = false;
+#ifdef T_DECK_PRO_LTE
+    lteSession = false;
+    TDeckProLTE::setMqttConnected(false);
+#endif
     if (wantsLink()) {
         if (usesMqttProxy()) {
             LOG_INFO("MQTT connect via client proxy instead");
@@ -575,6 +582,8 @@ void MQTT::reconnect()
         if (!WiFi.isConnected() && !moduleConfig.mqtt.tls_enabled && TDeckProLTE::ready()) {
             LOG_INFO("LTE: connecting MQTT via cellular modem");
             if (connectPubSub(ps_config, pubSub, TDeckProLTE::client())) {
+                lteSession = true;
+                TDeckProLTE::setMqttConnected(true);
                 enabled = true;
                 runASAP = true;
                 reconnectCount = 0;
@@ -657,6 +666,15 @@ void MQTT::sendSubscriptions()
 
 int32_t MQTT::runOnce()
 {
+#ifdef T_DECK_PRO_LTE
+    if (lteSession && (!TDeckProLTE::isEnabled() || moduleConfig.mqtt.tls_enabled)) {
+        pubSub.disconnect();
+        lteSession = false;
+        isConnected = false;
+        TDeckProLTE::invalidate();
+        LOG_INFO("LTE: session stopped by local policy");
+    }
+#endif
     if (!moduleConfig.mqtt.enabled || !(moduleConfig.mqtt.map_reporting_enabled || channels.anyMqttEnabled())) {
 #ifdef T_DECK_PRO_LTE
         static bool loggedIdle = false;
@@ -667,6 +685,8 @@ int32_t MQTT::runOnce()
         if (pubSub.connected())
             pubSub.disconnect();
         isConnected = false;
+        lteSession = false;
+        TDeckProLTE::setMqttConnected(false);
         return 5000;
 #else
         return disable();
@@ -676,9 +696,8 @@ int32_t MQTT::runOnce()
     if (topicRoot != moduleConfig.mqtt.root)
         reinitTopics();
 #ifdef T_DECK_PRO_LTE
-    // Only touch the modem from the MQTT thread, not from network status checks
-    // or config validation. LTE is a direct MQTT transport, not an IP interface.
-    if (!moduleConfig.mqtt.tls_enabled && !WiFi.isConnected() && !pubSub.connected()) {
+    // Startup worker owns UART until data-ready; MQTT owns it thereafter.
+    if (TDeckProLTE::isEnabled() && !moduleConfig.mqtt.tls_enabled && !WiFi.isConnected() && !pubSub.connected()) {
         TDeckProLTE::ensureReady();
     } else if (!pubSub.connected()) {
         static uint32_t lastWaitLog = 0;
@@ -703,6 +722,10 @@ int32_t MQTT::runOnce()
     }
 #if HAS_NETWORKING
     else if (!pubSub.loop()) {
+#ifdef T_DECK_PRO_LTE
+        lteSession = false;
+        TDeckProLTE::setMqttConnected(false);
+#endif
         if (!wantConnection)
             return 5000; // If we don't want connection now, check again in 5 secs
         else {
@@ -720,6 +743,10 @@ int32_t MQTT::runOnce()
         if (!wantConnection) {
             LOG_INFO("MQTT link not needed, drop");
             pubSub.disconnect();
+#ifdef T_DECK_PRO_LTE
+            lteSession = false;
+            TDeckProLTE::setMqttConnected(false);
+#endif
         }
 
         powerFSM.trigger(EVENT_CONTACT_FROM_PHONE); // Suppress entering light sleep (because that would turn off bluetooth)
