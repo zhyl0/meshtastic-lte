@@ -29,3 +29,7 @@ Default APN: ice.net (no credentials). Override via the build macro T_DECK_PRO_L
 Known risks: synchronous TinyGSM AT calls may stall the firmware or trigger a watchdog while registering or opening TCP/PDP. A7682E compatibility with the pinned SIM7672 driver is not hardware-verified. No automatic power cycling after failed startup. No tested battery life. Compile and hardware results are required before distributing or relying on this alpha.
 
 References: LilyGO T-Deck Pro examples/A7682E/test_AT (UART and PWRKEY), lewisxhe/TinyGSM-fork (SIM7672 client), Ice official mobile data settings.
+
+## Alpha 3 modem startup diagnostics
+
+Uses the alternative non-MAX T-Deck Pro reset/PWRKEY sequence documented in [Meck](https://github.com/pelgraine/Meck/blob/HEAD/examples/companion_radio/ui-new/ModemManager.cpp) after an unsuccessful AT probe. Keeps RESET and PWRKEY high at idle, waits for the power rail, and logs raw UART byte counts. No repeated power-key pulsing within a boot. This is a hardware-unverified experiment; the vendor example uses a different PWRKEY pulse and board revision is not confirmed. The battery requirement remains unchanged.
